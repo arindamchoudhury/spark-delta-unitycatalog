@@ -99,3 +99,88 @@ def fetch(name: str, scale: str = "small", manifest: dict | None = None) -> Path
     total = sum(p.stat().st_size for p in target.glob("*"))
     print(f"{name}: fetched {len(slices)} slice(s), {total / 1e6:.1f} MB, to {target}")
     return target
+
+
+# --- Spark ------------------------------------------------------------------
+
+IN_CONTAINER_MARKER = Path("/.dockerenv")
+
+
+def connect_url() -> str:
+    """Where Spark Connect is, for whoever is asking.
+
+    Inside a stack container the service is reachable by its compose name; from
+    the host it is the published port. SPARK_REMOTE overrides both.
+    """
+    override = os.environ.get("SPARK_REMOTE")
+    if override:
+        return override
+    if IN_CONTAINER_MARKER.exists():
+        return "sc://spark:15002"
+    return "sc://localhost:15002"
+
+
+def session(app_name: str, local: bool = False):
+    """A SparkSession for a lab.
+
+    Connects to the stack over Spark Connect. If the stack is not running, falls
+    back to a local session so the notebook still opens on a laptop — the lab
+    says which of its observations require the stack.
+    """
+    from pyspark.sql import SparkSession
+
+    if local:
+        return (
+            SparkSession.builder.appName(app_name)
+            .master("local[*]")
+            .config("spark.sql.shuffle.partitions", "8")
+            .getOrCreate()
+        )
+
+    url = connect_url()
+    try:
+        spark = SparkSession.builder.appName(app_name).remote(url).getOrCreate()
+        spark.sql("SELECT 1").collect()
+        print(f"connected to {url}")
+        return spark
+    except Exception as exc:  # noqa: BLE001 — any failure means "fall back"
+        print(
+            f"could not reach Spark Connect at {url} ({exc}).\n"
+            "Falling back to local[*]. Observations that need the stack — the "
+            "Spark UI, Unity Catalog, MinIO — will not work in this mode."
+        )
+        return session(app_name, local=True)
+
+
+def explain_contains(df, node: str) -> bool:
+    """True when the physical plan contains an operator whose name includes `node`.
+
+    Reads the printed plan rather than the JVM object: a Connect DataFrame has no
+    `_jdf`, and the same call must work in both session modes.
+    """
+    return node in _plan_text(df)
+
+
+def _plan_text(df) -> str:
+    """Physical plan as text, on both classic and Connect sessions."""
+    import io
+    from contextlib import redirect_stdout
+
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        df.explain(mode="formatted")
+    return buffer.getvalue()
+
+
+def partition_sizes(df) -> list[int]:
+    """Row count per partition, in partition order."""
+    from pyspark.sql import functions as F
+
+    counts = (
+        df.withColumn("_pid", F.spark_partition_id())
+        .groupBy("_pid")
+        .count()
+        .orderBy("_pid")
+        .collect()
+    )
+    return [row["count"] for row in counts]
