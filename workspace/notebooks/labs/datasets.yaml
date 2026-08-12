@@ -1,0 +1,13 @@
+# One entry per dataset. This is the only place a URL appears.
+# `substitute` names a dataset already on disk, used when the fetch fails.
+nyc_taxi_yellow:
+  source: https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_{slice}.parquet
+  format: parquet
+  small: ["2025-01"]
+  full: ["2025-01", "2025-02", "2025-03", "2025-04", "2025-05", "2025-06"]
+  bytes_small: 50000000
+  licence: >-
+    NYC TLC trip record data, published by the NYC Taxi and Limousine Commission.
+    Fetched at runtime; not redistributed in this repo.
+  substitute: gsod_noaa
+  verified: "2026-08-12"
