@@ -2,9 +2,9 @@
 #
 # Unity Catalog server built from source.
 #
-# Unity Catalog publishes server images only for minor releases -- the newest on
-# Docker Hub is v0.5.0, while the jars pinned in spark/Dockerfile are 0.5.1.
-# This builds the matching v0.5.1 server.
+# Unity Catalog publishes server images only for minor releases, so a patch
+# release of the jars pinned in spark/Dockerfile has no image to pair with.
+# This builds a server from source at exactly the pinned tag.
 #
 # Mirrors upstream's root Dockerfile at the same tag, with one required change.
 # bin/start-uc-server launches the server with `java -cp $(cat
@@ -16,7 +16,7 @@
 # image starts with 257 of 259 classpath entries missing. COURSIER_CACHE is
 # honoured directly and pins the cache where the copy expects it.
 
-ARG UC_TAG=v0.5.1
+ARG UC_TAG=v0.7.0
 ARG HOME="/home/unitycatalog"
 ARG JAVA_HOME="/usr/lib/jvm/default-jvm"
 ARG USER="unitycatalog"

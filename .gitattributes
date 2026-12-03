@@ -1,0 +1,10 @@
+# A Dockerfile heredoc (RUN <<EOF ... EOF) passes its body to the shell
+# verbatim, so a CRLF working copy breaks the build:
+#   addgroup: illegal character with code 13 at position 12
+# Instruction lines survive CRLF because the Dockerfile parser strips the CR,
+# which makes this easy to miss. Shell and SQL files are mounted into
+# containers and read by Linux interpreters, so they stay LF too.
+Dockerfile      text eol=lf
+Dockerfile.*    text eol=lf
+*.sh            text eol=lf
+*.sql           text eol=lf

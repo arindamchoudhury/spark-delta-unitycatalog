@@ -1,6 +1,6 @@
 services:
   uc-rotate:
-    image: spark-delta-unitycatalog/spark:4.2.0
+    image: spark-delta-unitycatalog/spark:4.2.1
     container_name: uc-rotate
     depends_on:
       minio:
@@ -19,14 +19,14 @@ services:
           --no-restart
 
   unitycatalog:
-    # UC publishes server images only for minor releases, so there is no v0.5.1
-    # image to pair with the 0.5.1 jars in spark/Dockerfile. Built from source
-    # instead -- see unitycatalog/Dockerfile.
+    # Built from source rather than pulled, so the server is guaranteed to sit
+    # at the exact tag the jars in spark/Dockerfile come from -- UC publishes
+    # server images for minor releases only. See unitycatalog/Dockerfile.
     build:
       context: ./unitycatalog
       args:
-        UC_TAG: v0.5.1
-    image: unitycatalog:v0.5.1
+        UC_TAG: v0.7.0
+    image: unitycatalog:v0.7.0
     container_name: unitycatalog
     ports:
       - "8080:8080"
@@ -61,10 +61,10 @@ services:
     # matching upstream's own compose.yaml. PROXY_HOST is baked into package.json's
     # proxy field at build time and must match the server's network alias below.
     build:
-      context: "https://github.com/unitycatalog/unitycatalog.git#v0.5.1:ui"
+      context: "https://github.com/unitycatalog/unitycatalog.git#v0.7.0:ui"
       args:
         PROXY_HOST: server
-    image: unitycatalog-ui:0.5.1
+    image: unitycatalog-ui:0.7.0
     container_name: unitycatalog-ui
     ports:
       - "3000:3000"
@@ -104,21 +104,31 @@ services:
           - s3
 
   minio-setup:
-    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    # Was minio/mc, which is no longer pullable from Docker Hub or quay.io --
+    # see minio/Dockerfile. The Spark image already carries awscli, so the
+    # bucket is created with that instead of adding a second source build.
+    image: spark-delta-unitycatalog/spark:4.2.1
     container_name: minio-setup
     depends_on:
       minio:
         condition: service_healthy
-    # -e so a failed alias/mb aborts the container instead of reporting success;
-    # --ignore-existing keeps re-runs clean against a persisted ./metadata/minio.
-    # No sleep needed -- depends_on already waits for minio's healthcheck.
+    environment:
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: password
+      AWS_DEFAULT_REGION: us-east-1
+    # -e so a failed create aborts the container instead of reporting success.
+    # head-bucket first keeps re-runs clean against a persisted ./metadata/minio
+    # (mb on an existing bucket is an error, not a no-op), and again at the end
+    # as the equivalent of mc stat. No sleep needed -- depends_on already waits
+    # for minio's healthcheck.
     entrypoint:
-      - /bin/sh
+      - /bin/bash
       - -euc
       - |
-        mc alias set myminio http://minio:9000 admin password
-        mc mb --ignore-existing myminio/warehouse
-        mc stat myminio/warehouse > /dev/null
+        aws="aws --endpoint-url http://minio:9000"
+        $$aws s3api head-bucket --bucket warehouse 2>/dev/null \
+          || $$aws s3 mb s3://warehouse
+        $$aws s3api head-bucket --bucket warehouse
 
   postgres:
     image: postgres:15
@@ -145,7 +155,7 @@ services:
     build:
       context: .
       dockerfile: spark/Dockerfile
-    image: spark-delta-unitycatalog/spark:4.2.0
+    image: spark-delta-unitycatalog/spark:4.2.1
     container_name: spark
     user: "0:0"
     depends_on:
@@ -175,7 +185,7 @@ services:
       - ./workspace:/workspace
 
   spark-history:
-    image: spark-delta-unitycatalog/spark:4.2.0
+    image: spark-delta-unitycatalog/spark:4.2.1
     container_name: spark-history
     user: "0:0"
     depends_on:
@@ -196,7 +206,7 @@ services:
       - ./metadata/spark-events:/tmp/spark-events
 
   dagster-user-code:
-    image: spark-delta-unitycatalog/spark:4.2.0
+    image: spark-delta-unitycatalog/spark:4.2.1
     container_name: dagster-user-code
     user: "0:0"
     depends_on:
@@ -215,7 +225,7 @@ services:
       start_period: 60s
     environment:
       - DAGSTER_HOME=/workspace/dagster
-      - DAGSTER_CURRENT_IMAGE=spark-delta-unitycatalog/spark:4.2.0
+      - DAGSTER_CURRENT_IMAGE=spark-delta-unitycatalog/spark:4.2.1
     volumes:
       - ./metadata/uc:/tmp/uc
       - ./metadata/ivy:/tmp/.ivy2
@@ -225,7 +235,7 @@ services:
       - ./workspace:/workspace
 
   dagster-webserver:
-    image: spark-delta-unitycatalog/spark:4.2.0
+    image: spark-delta-unitycatalog/spark:4.2.1
     container_name: dagster-webserver
     user: "0:0"
     depends_on:
@@ -251,7 +261,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
 
   dagster-daemon:
-    image: spark-delta-unitycatalog/spark:4.2.0
+    image: spark-delta-unitycatalog/spark:4.2.1
     container_name: dagster-daemon
     user: "0:0"
     depends_on:

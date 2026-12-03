@@ -14,7 +14,7 @@ The environment currently contains the following core pillars of a modern data s
     *   Data is stored using open-source Delta Lake, ensuring ACID transactions, time travel, and scalable metadata handling.
 *   **Data Catalog & Governance (Unity Catalog):** 
     *   A central metastore and governance layer. Unity Catalog manages the tables and namespaces, so Spark queries can reference `unity.default.table_name` rather than direct file paths. Includes a dedicated web UI.
-    *   **Currently limited on Spark 4.2:** the UC Spark connector is cross-built per Spark minor and no 4.2 build is published yet, so table resolution fails while metadata operations work. Delta by path is unaffected. See the "Known limitation" section in `README.md`.
+    *   **Version pairing matters:** the UC and Delta Spark connectors are both cross-built per Spark minor (`unitycatalog-spark_4.2_2.13`, `delta-spark_4.2_2.13`), and the profile has to match the Spark minor in use or table resolution fails with `NoSuchMethodError`. See "Keeping Spark, Delta and Unity Catalog in step" in `README.md`.
 *   **Orchestration & Scheduling (Dagster):** 
     *   A modern, data-aware orchestrator. It executes asset-based DAGs and schedules workloads.
     *   Backed by **PostgreSQL**, ensuring robust run histories, event logs, and scheduler tracking.
@@ -28,7 +28,7 @@ The environment currently contains the following core pillars of a modern data s
 The current setup is already strong for local PySpark/Delta development. This section tracks what is complete and what can still be added for a closer hyperscale-cloud operating model.
 
 ### 2.1 Object Storage Layer (MinIO / S3 Simulation) (COMPLETED BASELINE)
-*   **Current State:** MinIO is fully integrated for local S3-compatible storage. Spark + Delta operate end-to-end against `s3://warehouse` (verified read, write and DML by path). Unity Catalog serves metadata but cannot resolve tables on Spark 4.2 — see the "Known limitation" section in `README.md`.
+*   **Current State:** MinIO is fully integrated for local S3-compatible storage. Spark + Delta operate end-to-end against `s3://warehouse` (verified read, write and DML by path). Unity Catalog serves metadata, and table resolution works again now that UC 0.6.0+ and Delta 4.4.0+ publish Spark 4.2 cross-builds — see "Keeping Spark, Delta and Unity Catalog in step" in `README.md`.
 *   **What Changed:**
     1. Spark image now bakes required S3A/AWS, Unity Catalog, and Delta jars, avoiding runtime dependency resolution and classloader conflicts.
     2. Unity Catalog is configured via `uc-conf/server.properties` and mounted as a directory to `/home/unitycatalog/etc/conf`.

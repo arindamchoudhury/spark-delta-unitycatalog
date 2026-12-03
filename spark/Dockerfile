@@ -5,16 +5,17 @@ ARG spark_uid=185
 
 # ---------- Version pins (read by download_deps.py) ----------
 ENV HADOOP_VERSION=3.4.3 \
-    SPARK_VERSION=4.2.0 \
-    SPARK_PACKAGE=spark-4.2.0-bin-hadoop3-connect \
+    SPARK_VERSION=4.2.1 \
+    SPARK_PACKAGE=spark-4.2.1-bin-hadoop3-connect \
     SCALA_VERSION=2.13 \
     HADOOP_AWS_VERSION=3.4.3 \
     AWS_SDK_BUNDLE_VERSION=2.35.4 \
     AWS_ANALYTICS_ACCELERATOR_VERSION=1.3.1 \
     WILDFLY_OPENSSL_VERSION=2.2.5.Final \
-    UNITYCATALOG_VERSION=0.5.1 \
-    UNITYCATALOG_SPARK_PROFILE=4.1 \
-    DELTA_VERSION=4.2.0
+    UNITYCATALOG_VERSION=0.7.0 \
+    UNITYCATALOG_SPARK_PROFILE=4.2 \
+    DELTA_VERSION=4.4.1 \
+    DELTA_SPARK_PROFILE=4.2
 
 # ---------- Spark user ----------
 RUN groupadd --system --gid=${spark_uid} spark && \
@@ -34,8 +35,11 @@ RUN --mount=type=bind,source=.,target=/src \
         "spark/jar/unitycatalog-client-${UNITYCATALOG_VERSION}.jar" \
         "spark/jar/unitycatalog-hadoop-${UNITYCATALOG_VERSION}.jar" \
         "spark/jar/unitycatalog-spark_${UNITYCATALOG_SPARK_PROFILE}_${SCALA_VERSION}-${UNITYCATALOG_VERSION}.jar" \
-        "spark/jar/delta-spark_${SCALA_VERSION}-${DELTA_VERSION}.jar" \
-        "spark/jar/delta-storage-${DELTA_VERSION}.jar"; \
+        "spark/jar/delta-spark_${DELTA_SPARK_PROFILE}_${SCALA_VERSION}-${DELTA_VERSION}.jar" \
+        "spark/jar/delta-storage-${DELTA_VERSION}.jar" \
+        "spark/jar/delta-kernel-api-${DELTA_VERSION}.jar" \
+        "spark/jar/delta-kernel-defaults-${DELTA_VERSION}.jar" \
+        "spark/jar/delta-kernel-unitycatalog-${DELTA_VERSION}.jar"; \
     do \
         [ -f "/src/$f" ] || missing="${missing}  $f\n"; \
     done; \
@@ -61,7 +65,7 @@ RUN set -ex; \
     rm -rf /var/lib/apt/lists/*
 
 # ---------- Install Spark from local tarball ----------
-RUN --mount=type=bind,source=spark/tar/spark-4.2.0-bin-hadoop3-connect.tgz,target=/tmp/spark.tgz \
+RUN --mount=type=bind,source=spark/tar/spark-4.2.1-bin-hadoop3-connect.tgz,target=/tmp/spark.tgz \
     set -ex; \
     export SPARK_TMP="$(mktemp -d)"; \
     tar -xf /tmp/spark.tgz -C "$SPARK_TMP" --strip-components=1; \
@@ -100,6 +104,12 @@ ENV HADOOP_HOME=/opt/hadoop \
 # ---------- S3A, Delta, Unity Catalog jars ----------
 # Copy only the pinned versions (not *.jar) so stale leftovers in
 # spark/jar/ never leak duplicate/conflicting versions onto the classpath.
+#
+# delta-spark and the UC connector are both cross-built per Spark minor
+# (delta-spark_<spark>_<scala>, unitycatalog-spark_<spark>_<scala>); the
+# profile must match SPARK_VERSION's minor. The delta-kernel jars are
+# compile-scope dependencies of delta-spark -- jars land here directly rather
+# than through Ivy, so transitive deps have to be listed explicitly.
 RUN --mount=type=bind,source=spark/jar,target=/tmp/jars \
     cp \
         "/tmp/jars/hadoop-aws-${HADOOP_AWS_VERSION}.jar" \
@@ -109,8 +119,11 @@ RUN --mount=type=bind,source=spark/jar,target=/tmp/jars \
         "/tmp/jars/unitycatalog-client-${UNITYCATALOG_VERSION}.jar" \
         "/tmp/jars/unitycatalog-hadoop-${UNITYCATALOG_VERSION}.jar" \
         "/tmp/jars/unitycatalog-spark_${UNITYCATALOG_SPARK_PROFILE}_${SCALA_VERSION}-${UNITYCATALOG_VERSION}.jar" \
-        "/tmp/jars/delta-spark_${SCALA_VERSION}-${DELTA_VERSION}.jar" \
+        "/tmp/jars/delta-spark_${DELTA_SPARK_PROFILE}_${SCALA_VERSION}-${DELTA_VERSION}.jar" \
         "/tmp/jars/delta-storage-${DELTA_VERSION}.jar" \
+        "/tmp/jars/delta-kernel-api-${DELTA_VERSION}.jar" \
+        "/tmp/jars/delta-kernel-defaults-${DELTA_VERSION}.jar" \
+        "/tmp/jars/delta-kernel-unitycatalog-${DELTA_VERSION}.jar" \
         /opt/spark/jars/
 
 # ---------- Python 3.14 venv ----------

@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 import os
 
-# Apache Spark 4.2.0 / PySpark 4.2.0 · Python 3.14.4 · Delta Lake 4.2.0
+# Apache Spark 4.2.1 / PySpark 4.2.1 · Python 3.14.4 · Delta Lake 4.4.1
 from pyspark.sql import SparkSession
 import pyspark.sql.functions as F
 

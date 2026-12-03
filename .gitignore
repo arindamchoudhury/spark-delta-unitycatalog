@@ -4,6 +4,8 @@ spark/jar/*
 metadata/ivy/**
 metadata/uc/**
 metadata/uc-db/**
+# Pre-upgrade copies of the UC catalog database (hbm2ddl migrates it in place)
+metadata/uc-db.bak-*/**
 metadata/spark-events/**
 workspace/data/**
 !workspace/data/gutenberg_books/

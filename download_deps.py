@@ -115,6 +115,7 @@ async def main() -> None:
     uc_ver     = env["UNITYCATALOG_VERSION"]
     uc_spark   = env["UNITYCATALOG_SPARK_PROFILE"]
     delta_ver  = env["DELTA_VERSION"]
+    delta_spark = env["DELTA_SPARK_PROFILE"]
 
     downloads = [
         (apache_url(f"spark/spark-{spark_ver}/{spark_pkg}.tgz"),                                        TAR_DIR / f"{spark_pkg}.tgz"),
@@ -128,8 +129,17 @@ async def main() -> None:
         # Since UC 0.5.x the Spark connector ships one artifact per Spark minor
         # (unitycatalog-spark_<spark>_<scala>), not a single unitycatalog-spark_<scala>.
         (jar_url("io.unitycatalog",             f"unitycatalog-spark_{uc_spark}_{scala}",  uc_ver),     JAR_DIR / f"unitycatalog-spark_{uc_spark}_{scala}-{uc_ver}.jar"),
-        (jar_url("io.delta",                                f"delta-spark_{scala}",        delta_ver),  JAR_DIR / f"delta-spark_{scala}-{delta_ver}.jar"),
+        # Delta is cross-built per Spark minor too, and only the cross-built
+        # artifact tracks the current Spark: delta-spark_2.13 4.2.0 still
+        # compiles against Spark 4.1.0, while delta-spark_4.2_2.13 4.4.1
+        # compiles against Spark 4.2.0 -- the build the UC 4.2 connector pairs with.
+        (jar_url("io.delta",                    f"delta-spark_{delta_spark}_{scala}",      delta_ver),  JAR_DIR / f"delta-spark_{delta_spark}_{scala}-{delta_ver}.jar"),
         (jar_url("io.delta",                                "delta-storage",               delta_ver),  JAR_DIR / f"delta-storage-{delta_ver}.jar"),
+        # Compile-scope dependencies of delta-spark. Nothing resolves them
+        # transitively here, so they are fetched by name like everything else.
+        (jar_url("io.delta",                                "delta-kernel-api",            delta_ver),  JAR_DIR / f"delta-kernel-api-{delta_ver}.jar"),
+        (jar_url("io.delta",                                "delta-kernel-defaults",       delta_ver),  JAR_DIR / f"delta-kernel-defaults-{delta_ver}.jar"),
+        (jar_url("io.delta",                                "delta-kernel-unitycatalog",   delta_ver),  JAR_DIR / f"delta-kernel-unitycatalog-{delta_ver}.jar"),
     ]
 
     _total = len(downloads)

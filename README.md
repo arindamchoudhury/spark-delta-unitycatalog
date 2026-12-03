@@ -2,17 +2,14 @@
 
 This project wires together:
 
-- Apache Spark 4.2.0 (Scala 2.13, Java 21, Python 3.14, Ubuntu 26.04)
-- Delta Lake 4.2.0 (Spark extension + connector)
-- Unity Catalog OSS 0.5.1 (server, Spark connector, and web UI)
+- Apache Spark 4.2.1 (Scala 2.13, Java 21, Python 3.14, Ubuntu 26.04)
+- Delta Lake 4.4.1 (Spark extension + connector, `delta-spark_4.2_2.13`)
+- Unity Catalog OSS 0.7.0 (server, Spark connector, and web UI)
 - MinIO for S3-compatible object storage
 - Dagster 1.13.17 for orchestration, backed by PostgreSQL
 
 The stack runs with Docker Compose and uses a shared mounted path (`/tmp/uc`) so
 Spark can read Delta table locations registered in Unity Catalog.
-
-> **Unity Catalog table access does not work on Spark 4.2.** Metadata operations
-> do; Delta by path does. See [Known limitation](#known-limitation-unity-catalog-tables-on-spark-42).
 
 Persistent data is stored on the host under `./metadata`, not in Docker
 named volumes. That means your catalog data and Spark dependency cache remain on
@@ -53,13 +50,30 @@ because no suitable image exists:
 
 | Service | Why | Build definition |
 | --- | --- | --- |
-| `minio` | The last published community image predates the fix for GHSA-jjjj-jwhf-8rgr (privilege escalation via session policy bypass in service accounts and STS). Upstream did not publish an image for the release that fixes it. | `minio/Dockerfile` |
-| `unitycatalog` | UC publishes server images for minor releases only, so there is no v0.5.1 image to match the 0.5.1 jars. | `unitycatalog/Dockerfile` |
+| `minio` | MinIO publishes no pullable images any more (see below), and the release this stack pins carries the fix for GHSA-jjjj-jwhf-8rgr — privilege escalation via session policy bypass in service accounts and STS. | `minio/Dockerfile` |
+| `unitycatalog` | UC publishes server images for minor releases only, so a patch release of the pinned jars has no image to pair with. Upstream does publish `unitycatalog/unitycatalog:v0.7.0`, but building keeps the server on exactly the tag `spark/Dockerfile` pins, whichever release that is. | `unitycatalog/Dockerfile` |
 | `ui` | The `unitycatalog-ui` repo was archived in 2024 and merged into the main repo; its image has not been rebuilt since. Built from the tagged source, matching upstream's own compose file. | remote git build context in `docker-compose.yml` |
 
 These need network access on first build and take several minutes (sbt, Go and
 yarn builds). They are cached afterwards. Everything is pinned to an explicit
 upstream tag or commit.
+
+### MinIO publishes no images at all any more
+
+As of 2026-12-03, MinIO has withdrawn the images it had already published, not
+just stopped adding new ones: `minio/minio` and `minio/mc` return `pull access
+denied` on Docker Hub and `quay.io/minio/*` returns `unauthorized`, for every
+tag. Two parts of this stack used to depend on those images:
+
+| Was | Now |
+| --- | --- |
+| `minio/Dockerfile` layered its built binary onto `minio/minio:RELEASE.2025-09-07T16-13-09Z` | Runtime base is `registry.access.redhat.com/ubi9/ubi-minimal:9.9`, assembled the way upstream's `Dockerfile.release` does — their `docker-entrypoint.sh`, licence files and env defaults, copied from the source checkout |
+| `minio-setup` ran `minio/mc` to create the `warehouse` bucket | Runs `awscli`, already installed in the Spark image, against the MinIO endpoint |
+
+Upstream's release image uses `ubi9/ubi-micro` plus a statically linked curl
+fetched from a third party; `ubi-minimal` ships curl already, which keeps the
+`minio` healthcheck working without that download. Nothing in the server image
+comes from a MinIO-hosted artifact: the binary is built from the Git tag.
 
 ## Start the stack
 
@@ -204,52 +218,69 @@ docker compose exec spark /opt/spark/bin/spark-sql -f /opt/spark/scripts/smoke-t
 ```
 
 The SQL file is mounted from `./scripts/smoke-test.sql` and checks that Spark
-can list Unity Catalog catalogs, namespaces and tables. Its `CREATE TABLE` step
-is commented out — see [Known limitation](#known-limitation-unity-catalog-tables-on-spark-42) below.
+can list Unity Catalog catalogs, namespaces and tables, then create, write,
+read and drop a Delta table registered in UC.
 
-## Known limitation: Unity Catalog tables on Spark 4.2
+## Keeping Spark, Delta and Unity Catalog in step
 
-Unity Catalog **metadata** operations work. Resolving, reading, or creating a UC
-**table** from Spark does not:
+Both the Delta and Unity Catalog Spark connectors are cross-built per Spark
+*minor* version, and the artifact name carries that minor:
+
+| Pin in `spark/Dockerfile` | Artifact |
+| --- | --- |
+| `SPARK_VERSION` / `SPARK_PACKAGE` | `spark-4.2.1-bin-hadoop3-connect` |
+| `DELTA_VERSION` + `DELTA_SPARK_PROFILE` | `io.delta:delta-spark_4.2_2.13:4.4.1` |
+| `UNITYCATALOG_VERSION` + `UNITYCATALOG_SPARK_PROFILE` | `io.unitycatalog:unitycatalog-spark_4.2_2.13:0.7.0` |
+
+Both profiles must match the Spark minor in use, and the unsuffixed
+`delta-spark_2.13` is **not** interchangeable with the cross-build: at 4.2.0 it
+still compiled against Spark 4.1.0. Pairing a connector with the wrong Spark
+minor is what produced the `NoSuchMethodError` this stack hit on Spark 4.2 up
+to UC 0.5.1 — Spark 4.2 added `multipartIdentifier` to `CatalogTable`
+(SPARK-52729) and `serdeName` to `CatalogStorageFormat` (SPARK-55645), and a
+connector built against 4.1 calls the old signatures:
 
 ```
 java.lang.NoSuchMethodError: org.apache.spark.sql.catalyst.catalog.CatalogTable.<init>(...)
 java.lang.NoSuchMethodError: org.apache.spark.sql.catalyst.catalog.CatalogStorageFormat.copy(...)
 ```
 
-The UC Spark connector is cross-built per Spark minor version, and no Spark 4.2
-build is published — the newest is `unitycatalog-spark_4.1_2.13`, which this
-stack pins. Spark 4.2 changed two Catalyst signatures the connector compiles
-against: `CatalogTable` gained a `multipartIdentifier` parameter (SPARK-52729)
-and `CatalogStorageFormat` gained `serdeName` (SPARK-55645). The older 0.4.1
-connector does not help — it was built against Spark 4.0.
-
-| Works | Does not work |
-| --- | --- |
-| `SHOW CATALOGS`, `SHOW NAMESPACES`, `SHOW TABLES` | `SELECT` / `CREATE TABLE` on `unity.*` |
-| Delta by path, including DML | UC-managed table resolution |
-| The UC REST API and UI directly | |
-
-Delta itself is unaffected — read, write and `DELETE` against
-`s3a://warehouse/...` all work on Spark 4.2. Use path-based access meanwhile:
+UC 0.6.0 added `unitycatalog-spark_4.2_2.13` and Delta 4.4.0 added
+`delta-spark_4.2_2.13`, so Spark 4.2 is now served by released artifacts on
+both sides and UC table access works alongside Delta-by-path:
 
 ```python
-df.write.format("delta").mode("overwrite").save("s3a://warehouse/my_table")
-spark.read.format("delta").load("s3a://warehouse/my_table")
+spark.sql("CREATE EXTERNAL TABLE unity.default.t USING DELTA LOCATION 's3a://warehouse/t'")
+spark.table("unity.default.t")
 ```
 
-Both upstreams have already landed Spark 4.2 support on their development
-branches but have not released it: Unity Catalog `main` builds
-`unitycatalog-spark_4.2_2.13` (added 2026-07-20, two days after v0.5.1), and
-Delta `master` (4.4.0-SNAPSHOT) makes Spark 4.2 its default target. Building
-from source is not currently a shortcut — UC's 4.2 profile depends on
-`delta-spark_4.2_2.13`, which Delta has not published, so it would require
-building Delta from `master` as well.
+Because jars are baked into the image by name rather than resolved through Ivy,
+`delta-spark`'s own compile-scope dependencies (`delta-kernel-api`,
+`delta-kernel-defaults`, `delta-kernel-unitycatalog`) are listed explicitly in
+`spark/Dockerfile` and `download_deps.py`.
 
-When those releases land, bump `UNITYCATALOG_VERSION` and
-`UNITYCATALOG_SPARK_PROFILE` in `spark/Dockerfile` to `4.2` and re-enable the
-`CREATE TABLE` step in `scripts/smoke-test.sql`. The alternative today is
-downgrading Spark to 4.1, which every dependency in this stack supports.
+**Spark 4.3 is not usable here yet.** Delta's newest release, 4.4.1, publishes
+cross-builds up to `delta-spark_4.2_2.13` only, and `delta-spark` on PyPI caps
+`pyspark<=4.2.0`. Spark 4.2.x is the ceiling until Delta and UC publish 4.3
+profiles.
+
+### Upgrade notes carried from UC 0.5.1
+
+Two UC behaviour changes apply to this stack after the 0.5.1 → 0.7.0 jump:
+
+- **Access tokens expire (0.6.0).** Tokens issued by `/auth/tokens` now expire
+  after `server.access-token-timeout` (default `PT24H`). This stack runs with
+  `server.authorization=disable` in `uc-conf/server.properties`, so nothing
+  exchanges tokens today, but enabling authorization means refreshing them.
+- **Dropped managed tables lose their storage (0.7.0).** A background worker
+  deletes files after `server.storage-cleanup.initial-delay` (default 7 days).
+  `server.managed-table.enabled=false` here and the examples use external
+  tables, which are unaffected.
+
+The H2 catalog database under `./metadata/uc-db` is migrated in place —
+`uc-conf/hibernate.properties` sets `hibernate.hbm2ddl.auto=update`, so the
+0.7.0 server adds what it needs on first start. Back that directory up before
+the first run on the new version.
 
 ## Spark History Server
 
@@ -375,7 +406,7 @@ Then retry **Dev Containers: Reopen in Container**.
 - This setup is for local experimentation, not production.
 - The Spark image is built from `eclipse-temurin:21-resolute` (Ubuntu 26.04, Java 21) with Python 3.14 installed from Ubuntu's native repositories. It runs pip installs as the unprivileged `spark` user (uid 185) via a `/opt/envs/spark` virtualenv. At runtime, all services run as `user: "0:0"` because they write to bind-mounted host directories (`./metadata`, `./workspace`) that are owned by the host user and not accessible to uid 185. The `dagster-webserver` and `dagster-daemon` services additionally require root for Docker socket access.
 - `uc-conf/` is mounted over the Unity Catalog image's `etc/conf`, which hides the files shipped there. `hibernate.properties`, `cli.log4j2.properties` and `server.log4j2.properties` are therefore tracked in this repo and must stay present — without `hibernate.properties`, Unity Catalog silently falls back to an in-memory H2 database and loses every catalog on restart. The rest of `uc-conf/` is git-ignored because `server.properties` receives rotated STS credentials.
-- `pandas` is pinned below 3.0 in `spark/Dockerfile`. PySpark 4.2.0 does not yet fully support pandas 3.x and warns on the Arrow paths (`toPandas`, `createDataFrame`, pandas UDFs, pandas-on-Spark).
+- `pandas` is pinned below 3.0 in `spark/Dockerfile`. PySpark 4.2.1 does not yet fully support pandas 3.x and warns on the Arrow paths (`toPandas`, `createDataFrame`, pandas UDFs, pandas-on-Spark).
 - For a production-like setup, replace the shared local path with S3/ADLS/GCS and configure Unity Catalog storage credentials and external locations.
 - Notebooks in `workspace/notebooks/` are git-ignored except for `intro.ipynb`. Other `.ipynb` files can be used locally but are not tracked.
 
@@ -384,10 +415,10 @@ Then retry **Dev Containers: Reopen in Container**.
 - `minio`: S3-compatible object storage on port `9000`, console on `9001`. Built from source; see [Images built from source](#images-built-from-source).
 - `minio-setup`: A one-shot helper that creates the `warehouse` bucket. Idempotent, and fails loudly if MinIO is unreachable or credentials are wrong.
 - `uc-rotate`: A one-shot helper that refreshes MinIO STS credentials in `uc-conf/server.properties` before Unity Catalog starts.
-- `unitycatalog`: The open source Unity Catalog server (v0.5.1) running on port `8080`. Built from source. Waits for both `uc-rotate` and `minio-setup` to complete.
+- `unitycatalog`: The open source Unity Catalog server (v0.7.0) running on port `8080`. Built from source. Waits for both `uc-rotate` and `minio-setup` to complete.
 - `ui`: The Unity Catalog UI running on port `3000`. Built from source.
 - `postgres`: Backing store for Dagster run history and event logs.
-- `spark`: The PySpark 4.2.0 execution environment running a Spark Connect server on port `15002`.
+- `spark`: The PySpark 4.2.1 execution environment running a Spark Connect server on port `15002`.
 - `spark-history`: Dedicated Spark History Server running on port `18080` for event log visualization.
 - `dagster-webserver`: Dagster web UI running on port `3001` serving the control plane.
 - `dagster-daemon`: Dagster daemon process handling schedules, sensors, and run queue coordination.
